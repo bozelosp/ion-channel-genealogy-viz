@@ -4,6 +4,7 @@
 import NextLink from 'next/link';
 import { ComparisonLinkButton } from '@/components/ComparisonLinkButton';
 import { searchGraph } from '@/lib/graphSearch';
+import { earliestDatedNodes, mostSimilarEarlierNeighbor, recordedYear, totalCopies } from '@/lib/graphModels';
 import { fetchModelSource } from '@/lib/comparison';
 import { generateDiffHtml } from './generateDiffHtml';
 import { useEffect, useRef, useState, useMemo, useCallback, useDeferredValue } from 'react';
@@ -30,6 +31,8 @@ interface Node {
   original_model?: {
     ion_class?: string;
     ICG?: boolean;
+    Year?: number | string | null;
+    unique_modelDB_mod_id?: string;
     [key: string]: any;
   };
   identical_models?: Array<Record<string, unknown>>;
@@ -54,7 +57,6 @@ interface NetworkData {
 
 type FixedLocationCircles = Record<number, Array<Array<[number, number, number]>>>;
 
-const INITIAL_NETWORK_DATA_URL = '/data/network_data_initial.json';
 const FULL_NETWORK_DATA_URL = '/data/network_data.json';
 const INITIAL_MINIMUM_COPIES = 2;
 
@@ -109,6 +111,10 @@ function validateNetworkDataset(value: unknown): { nodes: any[]; links: any[] } 
     if (!link || !source || !target || !nodeIds.has(source) || !nodeIds.has(target)) {
       throw new Error('Network dataset contains a link with an invalid endpoint');
     }
+    const weight = link.weight ?? link.value;
+    if (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 0 || weight > 100) {
+      throw new Error('Network dataset contains an invalid similarity score');
+    }
   }
 
   return { nodes, links };
@@ -119,15 +125,17 @@ function processNetworkDataset(value: unknown): NetworkData {
   return {
     nodes: rawData.nodes.map((node: any) => ({
       ...node,
+      id: String(node.id),
       ion_class: graphIonClass(node.original_model?.ion_class, node.ion_class, node.ion_channel_class),
       icg: typeof node.icg === 'boolean' ? node.icg : !!node.original_model?.ICG,
       omnimodel1: toBooleanFlag(node.omnimodel1 ?? node[LEGACY_MODEL_FIELD_1] ?? node.original_model?.[LEGACY_MODEL_KEY_1]),
       omnimodel2: toBooleanFlag(node.omnimodel2 ?? node[LEGACY_MODEL_FIELD_2] ?? node.original_model?.[LEGACY_MODEL_KEY_2]),
-      num_of_identicals: node.num_of_identicals || 1,
     })),
     links: rawData.links.map((link: any) => ({
       ...link,
-      weight: link.weight || link.value || 95,
+      source: String(link.source),
+      target: String(link.target),
+      weight: link.weight ?? link.value,
     })),
   };
 }
@@ -182,11 +190,11 @@ function selectionStatesEqual(a: SelectionState, b: SelectionState): boolean {
   return true;
 }
 
-// Calculate node radius based on num_of_identicals (from original implementation)
+// Scale node radius by the number of source files represented.
 function calculateNodeRadius(node: Node): number {
-  const numIdenticals = node.num_of_identicals || 1;
-  const radius = (0.2375 * Math.log(numIdenticals) / Math.log(1.09) + 1.325 + 
-                  0.3925 * Math.log(numIdenticals) / Math.log(1.35) + 3) / 2;
+  const copies = totalCopies(node);
+  const radius = (0.2375 * Math.log(copies) / Math.log(1.09) + 1.325 +
+                  0.3925 * Math.log(copies) / Math.log(1.35) + 3) / 2;
   return radius;
 }
 
@@ -309,18 +317,6 @@ function getOmnimodelPath(
   return `/omnimodels/${encodeURIComponent(location.channel)}/${encodeURIComponent(location.slug)}`;
 }
 
-function areSetsEqual<T>(a: Set<T> | null | undefined, b: Set<T>): boolean {
-  if (!a || a.size !== b.size) {
-    return false;
-  }
-  for (const item of b) {
-    if (!a.has(item)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function getNodeUniqueId(node: Node | null | undefined): string | undefined {
   return node?.original_model?.unique_modelDB_mod_id as string | undefined;
 }
@@ -335,31 +331,6 @@ function getNodeDisplayName(node: Node | null | undefined): string {
     return uniqueId;
   }
   return 'Unknown node';
-}
-
-function parseNumeric(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const parsed = parseInt(value, 10);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
-}
-
-function getCandidateYear(node: Node, fallback?: Record<string, unknown>): number {
-  const yearFromNode = parseNumeric(node.original_model?.Year);
-  if (yearFromNode !== null) return yearFromNode;
-  const yearFromFallback = parseNumeric(fallback?.Year);
-  if (yearFromFallback !== null) return yearFromFallback;
-  return Number.POSITIVE_INFINITY;
-}
-
-function getCandidateModelDbDir(node: Node, fallback?: Record<string, unknown>): number {
-  const dirFromNode = parseNumeric(node.original_model?.modelDB_dir);
-  if (dirFromNode !== null) return dirFromNode;
-  const dirFromFallback = parseNumeric(fallback?.modelDB_dir);
-  if (dirFromFallback !== null) return dirFromFallback;
-  return Number.POSITIVE_INFINITY;
 }
 
 // Get all combinations of array elements
@@ -503,7 +474,7 @@ function filterNetworkNodes(
       return false;
     }
     if (showICG && !(node.icg || node.original_model?.ICG)) return false;
-    return (node.num_of_identicals ?? 0) >= minimumCopies;
+    return totalCopies(node) >= minimumCopies;
   });
 }
 
@@ -647,21 +618,21 @@ async function fetchSourceCode(nodeIds: string[], networkData: NetworkData, cach
   return failures;
 }
 
-// Extend subgraph by connected nodes
-function extendSubgraphByConnectedNodes(linkData: Link[], subgraphNodeIds: string[]): string[] {
-  const extended = [...subgraphNodeIds];
-  
-  linkData.forEach(link => {
-    const sourceId = typeof link.source === 'object' ? link.source.id : link.source;
-    const targetId = typeof link.target === 'object' ? link.target.id : link.target;
-    
-    if (subgraphNodeIds.includes(sourceId) || subgraphNodeIds.includes(targetId)) {
-      if (!extended.includes(sourceId)) extended.push(sourceId);
-      if (!extended.includes(targetId)) extended.push(targetId);
-    }
-  });
-  
-  return [...new Set(extended)]; // Remove duplicates
+function connectedNodeIds(start: string, links: Link[]): Set<string> {
+  const neighbors = new Map<string, string[]>();
+  for (const link of links) {
+    const source = typeof link.source === 'object' ? link.source.id : link.source;
+    const target = typeof link.target === 'object' ? link.target.id : link.target;
+    if (!neighbors.has(source)) neighbors.set(source, []);
+    if (!neighbors.has(target)) neighbors.set(target, []);
+    neighbors.get(source)!.push(target);
+    neighbors.get(target)!.push(source);
+  }
+  const reached = new Set([start]);
+  for (const id of reached) {
+    for (const neighbor of neighbors.get(id) ?? []) reached.add(neighbor);
+  }
+  return reached;
 }
 
 // Generate all combinations between source and target nodes
@@ -796,7 +767,7 @@ export default function Visualizer() {
   const [isInfoFrozen, setIsInfoFrozen] = useState<boolean>(false);
   const [leftFontScale, setLeftFontScale] = useState<number>(1.05);
   // Subgraph selection function (set by D3 setup, used by keyboard 'A')
-  const [subgraphSelectFn, setSubgraphSelectFn] = useState<((n: Node) => Promise<void> | void) | null>(null);
+  const [subgraphSelectFn, setSubgraphSelectFn] = useState<((n: Node) => void) | null>(null);
   // Selection summary (right panel)
   const [selectionSummary, setSelectionSummary] = useState<{
     nodes: number;
@@ -1113,7 +1084,7 @@ export default function Visualizer() {
       const unique_id = (node.original_model?.unique_modelDB_mod_id as string | undefined) || '';
       const name = (node.name as string | undefined) || (node.label as string | undefined);
       const ion_class = formatIonClassForDisplay(node.original_model?.ion_class || node.ion_class || '');
-      const copies = (node.num_of_identicals ?? 1) || 1;
+      const copies = totalCopies(node);
       copiesTotal += copies;
       rows.push({ node_id, unique_id, name, ion_class, copies });
     });
@@ -1124,85 +1095,16 @@ export default function Visualizer() {
   const selectedNodeOmnimodelHref = availableOmnimodelKeys
     ? getOmnimodelPath(selectedNode, availableOmnimodelKeys)
     : null;
-  const contextMenuOmnimodel1 = contextMenu ? extractModelFlag(contextMenu.node, 'omnimodel1', LEGACY_MODEL_FIELD_1, LEGACY_MODEL_KEY_1) : false;
-  const contextMenuOmnimodel2 = contextMenu ? extractModelFlag(contextMenu.node, 'omnimodel2', LEGACY_MODEL_FIELD_2, LEGACY_MODEL_KEY_2) : false;
   const contextMenuOmnimodelHref = contextMenu && availableOmnimodelKeys
     ? getOmnimodelPath(contextMenu.node, availableOmnimodelKeys)
     : null;
 
-  const nodeByUniqueId = useMemo(() => {
-    const map = new Map<string, Node>();
-    if (!networkData) return map;
-    networkData.nodes.forEach((node) => {
-      const uniqueId = getNodeUniqueId(node);
-      if (uniqueId) {
-        map.set(uniqueId, node);
-      }
-    });
-    return map;
-  }, [networkData]);
+  const findEarlierNeighbor = useCallback((node: Node) =>
+    mostSimilarEarlierNeighbor(node, networkData?.links ?? [], nodeById, visibleNodeIds, deferredSimilarityScore),
+  [networkData, nodeById, visibleNodeIds, deferredSimilarityScore]);
 
-  const findAncestorNode = useCallback((node: Node | null | undefined): Node | null => {
-    if (!node) return null;
-
-    const seen = new Set<string>();
-    const uniqueEntries: Array<{ id: string; fallback?: Record<string, unknown> }> = [];
-
-    const pushEntry = (uniqueId?: string, fallback?: Record<string, unknown>) => {
-      if (!uniqueId) return;
-      if (seen.has(uniqueId)) return;
-      seen.add(uniqueId);
-      uniqueEntries.push({ id: uniqueId, fallback });
-    };
-
-    pushEntry(getNodeUniqueId(node), node.original_model);
-
-    const identicals = node.identical_models;
-    if (Array.isArray(identicals)) {
-      identicals.forEach((ident) => {
-        const uniqueId = (ident as any)?.unique_modelDB_mod_id as string | undefined;
-        pushEntry(uniqueId, ident as Record<string, unknown>);
-      });
-    }
-
-    const candidates: Array<{ node: Node; fallback?: Record<string, unknown> }> = [];
-    uniqueEntries.forEach(({ id, fallback }) => {
-      const candidate = nodeByUniqueId.get(id);
-      if (candidate) {
-        candidates.push({ node: candidate, fallback });
-      }
-    });
-
-    if (candidates.length === 0) {
-      return null;
-    }
-
-    candidates.sort((a, b) => {
-      const icgA = ((a.node.original_model?.ICG ?? (a.fallback as any)?.ICG) ? 0 : 1);
-      const icgB = ((b.node.original_model?.ICG ?? (b.fallback as any)?.ICG) ? 0 : 1);
-      if (icgA !== icgB) return icgA - icgB;
-
-      const yearA = getCandidateYear(a.node, a.fallback);
-      const yearB = getCandidateYear(b.node, b.fallback);
-      if (yearA !== yearB) return yearA - yearB;
-
-      const dirA = getCandidateModelDbDir(a.node, a.fallback);
-      const dirB = getCandidateModelDbDir(b.node, b.fallback);
-      if (dirA !== dirB) return dirA - dirB;
-
-      const uniqueA = getNodeUniqueId(a.node) ?? '';
-      const uniqueB = getNodeUniqueId(b.node) ?? '';
-      return uniqueA.localeCompare(uniqueB);
-    });
-
-    for (const entry of candidates) {
-      if (entry.node.id !== node.id) {
-        return entry.node;
-      }
-    }
-
-    return null;
-  }, [nodeByUniqueId]);
+  const compareSingleNode = contextMenu !== null && !selectionBuckets.all.some((node) => node.id !== contextMenu.node.id);
+  const contextEarlierNeighbor = compareSingleNode ? findEarlierNeighbor(contextMenu.node) : undefined;
 
   const toggleInfoFreeze = useCallback(() => {
     setIsInfoFrozen((prev) => {
@@ -1316,7 +1218,6 @@ export default function Visualizer() {
         // Fallback to generic multi-select if designated buckets are empty
         sourceNodes = selectedNodes;
         targetNodes = selectedNodes;
-        useDesignatedSourceTarget = false;
       }
     } else {
       sourceNodes = selectedNodes;
@@ -1365,18 +1266,9 @@ export default function Visualizer() {
 
     generateAllCombinations(sourceNodes, targetNodes).forEach(({ source, target }) => addCombination(source, target));
 
-    const addAncestorPair = (node: Node) => {
-      const ancestor = findAncestorNode(node);
-      if (ancestor && ancestor.id !== node.id) {
-        addCombination(ancestor, node);
-      }
-    };
-
-    if (useDesignatedSourceTarget) {
-      targetNodes.forEach(addAncestorPair);
-      sourceNodes.forEach(addAncestorPair);
-    } else if (selectedNodes.length === 1) {
-      addAncestorPair(selectedNodes[0]);
+    if (selectedNodes.length === 1) {
+      const earlier = findEarlierNeighbor(selectedNodes[0]);
+      if (earlier) addCombination(earlier, selectedNodes[0]);
     }
 
     if (combinations.length > MAX_COMBINATIONS) {
@@ -1386,7 +1278,7 @@ export default function Visualizer() {
     }
 
     if (combinations.length === 0) {
-      alert('Please select at least 2 different nodes, or select a node to trace its ancestors to generate diffs');
+      alert('No earlier linked model is visible. Select two different nodes to compare their source.');
       setIsGeneratingDiffs(false);
       return;
     }
@@ -1408,7 +1300,7 @@ export default function Visualizer() {
     setContextMenu(null);
 
     setIsGeneratingDiffs(false);
-  }, [networkData, selectionBuckets, loadSources, findAncestorNode]);
+  }, [networkData, selectionBuckets, loadSources, findEarlierNeighbor]);
 
   // Generate only the comparison being viewed. This keeps large matrices responsive and bounded in memory.
   useEffect(() => {
@@ -1458,10 +1350,10 @@ export default function Visualizer() {
         const { sources, selected, all } = selectionBuckets;
         if (sources.length > 0 && selected.length > 0) {
           await generateAwesomeDiffs([...sources, ...selected], true);
-        } else if (all.length >= 2) {
+        } else if (all.length > 0) {
           await generateAwesomeDiffs(all, false);
         } else {
-          alert('Please select at least 2 nodes to generate diffs');
+          alert('Select a node to compare with an earlier model, or select two nodes to compare.');
         }
       } else if (event.code === 'ArrowLeft' && showDiffView && diffCombinations.length > 0) {
         // Navigate to previous diff combination
@@ -1477,7 +1369,7 @@ export default function Visualizer() {
       } else if (event.code === 'KeyA') {
         // Select ancestor subgraph for the focused node
         if (subgraphSelectFn && selectedNode) {
-          try { await subgraphSelectFn(selectedNode); } catch {}
+          subgraphSelectFn(selectedNode);
         } else {
           alert('Select a node first, then press A to select its ancestor subgraph.');
         }
@@ -1570,7 +1462,8 @@ export default function Visualizer() {
 
     async function loadData() {
       try {
-        const networkResponse = await fetch(INITIAL_NETWORK_DATA_URL, { signal: controller.signal });
+        const compactGraph = new URL('../../public/data/network_data_initial.json', import.meta.url);
+        const networkResponse = await fetch(compactGraph, { signal: controller.signal });
         if (!networkResponse.ok) {
           throw new Error(`Network dataset request failed (${networkResponse.status})`);
         }
@@ -1660,7 +1553,8 @@ export default function Visualizer() {
     );
 
     const nextVisibleIds = new Set(filteredNodes.map((node) => String(node.id)));
-    setVisibleNodeIds((prev) => (areSetsEqual(prev, nextVisibleIds) ? prev : nextVisibleIds));
+    // The new circles need their search styling even when the visible IDs are unchanged.
+    setVisibleNodeIds(nextVisibleIds);
 
     commitSelectionState((prev) => {
       const filtered = Array.from(nextVisibleIds);
@@ -1675,9 +1569,8 @@ export default function Visualizer() {
     const filteredLinks = networkData.links.filter(link => {
       const sourceId = typeof link.source === 'object' ? link.source.id : link.source;
       const targetId = typeof link.target === 'object' ? link.target.id : link.target;
-      const linkWeight = link.weight || link.value || 0;
-      // Use > not >= to match original implementation
-      return nodeIds.has(sourceId) && nodeIds.has(targetId) && linkWeight > deferredSimilarityScore;
+      const linkWeight = link.weight ?? link.value ?? 0;
+      return nodeIds.has(sourceId) && nodeIds.has(targetId) && linkWeight >= deferredSimilarityScore;
     });
 
     // Group nodes based on filters
@@ -1729,9 +1622,9 @@ export default function Visualizer() {
     
     const chargeForce = d3.forceManyBody()
       .strength((d: any) => {
-        const numIdenticals = d.num_of_identicals || 1;
-        return (CHARGE_STRENGTH_MULTIPLIER * Math.pow(numIdenticals, 1.125) + CHARGE_STRENGTH_CONSTANT) + 
-               (CHARGE_STRENGTH_MULTIPLIER * Math.pow(numIdenticals, 1.1275) + CHARGE_STRENGTH_CONSTANT);
+        const copies = totalCopies(d);
+        return (CHARGE_STRENGTH_MULTIPLIER * Math.pow(copies, 1.125) + CHARGE_STRENGTH_CONSTANT) +
+               (CHARGE_STRENGTH_MULTIPLIER * Math.pow(copies, 1.1275) + CHARGE_STRENGTH_CONSTANT);
       });
     
     // Setup forces exactly as in original simulation.js
@@ -1790,7 +1683,7 @@ export default function Visualizer() {
       .attr('stroke', '#aaa')
       .attr('stroke-opacity', 0.8);
 
-    // Create nodes with dynamic radius based on num_of_identicals
+    // Size each node by its total number of source files.
     const node = g.append('g')
       .attr('class', 'nodes')
       .selectAll('circle')
@@ -2225,50 +2118,19 @@ export default function Visualizer() {
     svg.on('dblclick.zoom', null); // Remove default double-click zoom
     svg.on('dblclick', fitToView);
 
-    // Provide subgraph selection function for keyboard 'A'/'S'
-    const selectAncestorSubgraph = async (d: any) => {
-      // Build subgraph from provided node
-      let subgraphNodeIds = [d.id];
-      let previousSize = -1;
-      let currentSize = 1;
-      while (previousSize !== currentSize) {
-        previousSize = currentSize;
-        subgraphNodeIds = extendSubgraphByConnectedNodes(filteredLinks, subgraphNodeIds);
-        currentSize = subgraphNodeIds.length;
-      }
-
-      // Nodes in subgraph
-      const nodesInSubgraph = node.filter((nodeData: any) => subgraphNodeIds.includes(nodeData.id));
-      const subgraphData = nodesInSubgraph.data();
-      const yearsInSubgraph = subgraphData.map((nodeData: any) => nodeData.original_model?.Year || 2023);
-      const earliestYear = Math.min(...yearsInSubgraph);
-      let originalNodes = subgraphData.filter((nodeData: any) => (nodeData.original_model?.Year || 2023) === earliestYear);
-      if (originalNodes.length > 1) {
-        const modelDBDirs = originalNodes.map((nodeData: any) => parseInt(nodeData.original_model?.modelDB_dir || '999999'));
-        const smallestModelDBDir = Math.min(...modelDBDirs);
-        originalNodes = originalNodes.filter((nodeData: any) => parseInt(nodeData.original_model?.modelDB_dir || '999999') === smallestModelDBDir);
-      }
-      const sourceIds = originalNodes.map((nodeData: any) => nodeData.id);
-      const newSourceIds = sourceIds.map((id) => String(id));
-      const newTargetIds = subgraphNodeIds
-        .filter((id) => !sourceIds.includes(id))
-        .map((id) => String(id));
+    const selectAncestorSubgraph = (d: Node) => {
+      const componentIds = connectedNodeIds(d.id, filteredLinks);
+      const members = filteredNodes.filter((member) => componentIds.has(member.id));
+      const origins = new Set(earliestDatedNodes(members).map((source) => source.id));
+      const sourceIds = Array.from(origins);
+      const selectedIds = Array.from(componentIds).filter((id) => !origins.has(id));
 
       commitSelectionState(() => ({
-        selectedIds: newTargetIds,
-        sourceIds: newSourceIds,
-        anchorId: newTargetIds[newTargetIds.length - 1] ?? newSourceIds[newSourceIds.length - 1] ?? null,
+        selectedIds,
+        sourceIds,
+        anchorId: selectedIds.at(-1) ?? sourceIds.at(-1) ?? null,
       }));
       setSelectedNode(null);
-
-      // Fetch source code for all nodes in subgraph
-      if (networkData) {
-        const allNodeIds = [...newSourceIds, ...newTargetIds];
-        const { failures } = await loadSources(allNodeIds, networkData);
-        setFailedNodes(failures);
-        if (failures.length > 0) setShowFailureBanner(true);
-      }
-
     };
     setSubgraphSelectFn(() => selectAncestorSubgraph);
 
@@ -2329,7 +2191,7 @@ export default function Visualizer() {
         svgElement.removeEventListener('pointerdown', handlePointerDown, { capture: true } as any);
       }
     };
-  }, [networkData, fixedLocationCircles, groupedLayoutCount, selectedIonClasses, deferredSimilarityScore, showICG, omnimodel1, omnimodel2, deferredCopiesNumber, containerDimensions, resolvedTheme, commitSelectionState, syncSelectionToDom, loadSources]);
+  }, [networkData, fixedLocationCircles, groupedLayoutCount, selectedIonClasses, deferredSimilarityScore, showICG, omnimodel1, omnimodel2, deferredCopiesNumber, containerDimensions, resolvedTheme, commitSelectionState, syncSelectionToDom]);
 
   const searchMatches = useMemo(
     () => searchGraph(networkData?.nodes ?? [], visibleNodeIds, searchTerm),
@@ -2647,27 +2509,14 @@ export default function Visualizer() {
                     type="button"
                     key={cls}
                     aria-pressed={selectedIonClasses.has(cls)}
-                    onClick={() => {
-                      const newSelection = new Set(selectedIonClasses);
-                      if (cls === 'all') {
-                        // If 'all' is clicked, clear selection and select only 'all'
-                        setSelectedIonClasses(new Set(['all']));
-                      } else {
-                        // Toggle the specific class
-                        if (newSelection.has(cls)) {
-                          newSelection.delete(cls);
-                          // If nothing is selected, default to 'all'
-                          if (newSelection.size === 0 || (newSelection.size === 1 && newSelection.has('all'))) {
-                            setSelectedIonClasses(new Set(['all']));
-                          }
-                        } else {
-                          // Remove 'all' when selecting specific classes
-                          newSelection.delete('all');
-                          newSelection.add(cls);
-                        }
-                        setSelectedIonClasses(newSelection);
-                      }
-                    }}
+                    onClick={() => setSelectedIonClasses((previous) => {
+                      if (cls === 'all') return new Set(['all']);
+                      const next = new Set(previous);
+                      next.delete('all');
+                      if (next.has(cls)) next.delete(cls);
+                      else next.add(cls);
+                      return next.size ? next : new Set(['all']);
+                    })}
                     className={`px-3 py-1.5 text-sm rounded-md transition-colors cursor-pointer ${
                       selectedIonClasses.has(cls)
                         ? 'bg-blue-600 text-white'
@@ -3070,6 +2919,9 @@ export default function Visualizer() {
                   <div className="mt-1 text-lg font-semibold tabular-nums text-slate-900 dark:text-white">{selectionSummary.copies}</div>
                 </div>
               </div>
+              {selectionBuckets.all.length > 0 && selectionBuckets.all.every((node) => recordedYear(node) === undefined) && (
+                <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">Origin unknown. None of the selected models has a recorded year.</p>
+              )}
               {selectionSummary.rows.length > 0 && (
                 <div className="mt-3 max-h-48 overflow-y-auto overflow-x-hidden border border-slate-200 dark:border-slate-700 rounded">
                   <table className="w-full text-xs table-fixed">
@@ -3115,7 +2967,7 @@ export default function Visualizer() {
                   <div>
                     <span className="text-amber-500 font-medium">Copies: </span>
                     <span className="text-slate-700 dark:text-slate-300">
-                      {selectedNode.num_of_identicals || 1}
+                      {totalCopies(selectedNode)}
                     </span>
                   </div>
                   <div>
@@ -3149,7 +3001,7 @@ export default function Visualizer() {
                       </span>
                     </div>
                   )}
-                  {selectedNodeOmnimodelHref && (selectedNodeOmnimodel1 || selectedNodeOmnimodel2) && (
+                  {selectedNodeOmnimodelHref && (
                     <div>
                       <a
                         href={selectedNodeOmnimodelHref}
@@ -3157,7 +3009,7 @@ export default function Visualizer() {
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-sm font-medium text-blue-600 hover:text-blue-700"
                       >
-                        View omnimodel markdown
+                        Open kinetic report
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 7l-10 10M8 7h9v9" />
                         </svg>
@@ -3215,7 +3067,7 @@ export default function Visualizer() {
           </div>
           </div>
           
-          {contextMenuOmnimodelHref && (contextMenuOmnimodel1 || contextMenuOmnimodel2) && (
+          {contextMenuOmnimodelHref && (
             <a
               href={contextMenuOmnimodelHref}
               target="_blank"
@@ -3226,7 +3078,7 @@ export default function Visualizer() {
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 7l-10 10M8 7h9v9" />
               </svg>
-              <span>Open omnimodel markdown</span>
+              <span>Open kinetic report</span>
             </a>
           )}
 
@@ -3252,12 +3104,12 @@ export default function Visualizer() {
               combined.set(String(contextMenu.node.id), contextMenu.node);
               await generateAwesomeDiffs(Array.from(combined.values()), false);
             }}
-            disabled={isGeneratingDiffs}
+            disabled={isGeneratingDiffs || (compareSingleNode && !contextEarlierNeighbor)}
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
-            <span>{isGeneratingDiffs ? 'Generating...' : 'Compare with selected nodes'}</span>
+            <span>{isGeneratingDiffs ? 'Generating...' : compareSingleNode ? 'Compare with earlier model' : 'Compare with selected nodes'}</span>
           </button>
           
           <button

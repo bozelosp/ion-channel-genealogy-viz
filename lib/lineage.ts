@@ -69,10 +69,11 @@ export function buildLineage(data: unknown, file: string, primaryOrigin: string)
   }
 
   const family = new Map<number, Member>();
+  const familyFilename = file.toLowerCase();
   for (const raw of graph.nodes) {
     const node = record(raw);
     const model = record(node?.original_model);
-    if (!node || !model || model.mod_filename !== file) continue;
+    if (!node || !model || typeof model.mod_filename !== 'string' || model.mod_filename.toLowerCase() !== familyFilename) continue;
     const year = model.Year;
     if (typeof year !== 'number' || !Number.isInteger(year) || year < 1900) continue;
     const id = model.unique_modelDB_mod_id;

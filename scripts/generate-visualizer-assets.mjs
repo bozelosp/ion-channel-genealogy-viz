@@ -4,6 +4,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { assertWritableWithin } from './path-safety.mjs';
+import { totalCopies } from '../lib/graphModels.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_ROOT = path.join(REPO_ROOT, 'public', 'data');
@@ -118,7 +119,7 @@ if (!Array.isArray(network?.nodes) || !Array.isArray(network?.links)) {
 }
 
 const initialNodes = network.nodes
-  .filter((node) => Number(node?.num_of_identicals ?? 0) >= INITIAL_MINIMUM_COPIES)
+  .filter((node) => totalCopies(node) >= INITIAL_MINIMUM_COPIES)
   .map(({ original_model, identical_models, num_of_identicals, label, id }) => ({
     original_model: compactOriginalModel(original_model),
     identical_models: identical_models.map(compactIdenticalModel),

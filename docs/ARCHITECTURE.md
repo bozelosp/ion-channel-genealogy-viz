@@ -28,6 +28,11 @@ is served by **one exported client shell** (`/omnimodels/report`):
   synthetic is ever rendered — the same rule the visualizer applies to its
   network dataset.
 
+Summary plots use the recorded voltage coordinates for each curve. The renderer reports
+series whose coordinates are missing or have a different length. A missing rate
+sample leaves a gap in its curve. Each panel labels its
+own conditions, and the steady-state axis includes the full range of recorded values.
+
 The listing pages are cheap and real: the index and the five channel pages
 are genuinely prerendered, and every model grid paginates 60 cards at a time.
 Links to an individual report use document navigation because both model URL
@@ -58,7 +63,7 @@ show a summary in changes-only mode, and readers can reveal every line.
 ## Landing lineage
 
 The landing page prerenders the `kaprox.mod` lineage from the network
-dataset at build time (`lib/lineage.ts`). Each dated file in the family is
+dataset at build time (`lib/lineage.ts`). Filename matching ignores case and preserves each original source identifier. Each dated file in the family is
 linked to its most similar strictly earlier file; a file with no earlier
 relative starts its own lineage, and undated or unlinked files are left out.
 Identifiers, copy counts and link weights are validated and the expected
@@ -70,7 +75,10 @@ The visualizer reads `q` (search text) and `copies` (minimum-copies filter,
 1–10) from the query string and keeps them in the address bar alongside
 `sim`, so a graph view can be linked. Homepage searches include one-copy
 models. A bare `.mod` filename matches original and identical-copy filenames
-exactly, ignoring case. The lineage offers graph links for visible ion classes.
+exactly, ignoring case. Tracing selects the visible connected component and marks
+the earliest recorded year, including ties. An undated component has no assigned origin.
+Source viewers and comparisons fetch files on demand. A single-model comparison
+uses the most similar visible neighbor with a strictly earlier recorded year.
 
 ## Static-export constraints
 
@@ -88,16 +96,19 @@ Existing route edits are preserved; a dirty tree is not a build error.
 `node --test scripts/build-static.test.mjs` exercises concurrency, failure,
 interruption, crash recovery, and source restoration with tiny temporary
 fixtures, without disrupting the checkout or running Next.js. The export
-checks required files and compares report and shell-index counts against
-the canonical index, rather than hard-coding a library size; plot counts
-are reported. The default visualizer payload contains all models meeting
+checks required files, report counts, shell entries and the catalog checksum.
+`omnimodel-reports/catalog.sha256` hashes the index bytes followed by each
+report body in index order, with a NUL byte after every file. The generator
+stages the complete catalog and installs the index last.
+
+The default visualizer payload contains all models meeting
 its initial two-copy threshold; lowering that threshold loads the
 complete graph. Grouped layouts fetch only the table for their actual group
 count. Canonical scientific downloads, including the aggregate layout and
 dated network snapshot, remain available without adding to initial page load.
 
 `node --test scripts/generate-visualizer-assets.test.mjs` checks the compact
-graph's metadata, edges, ancestor candidates, and exact layout coordinates
+graph's metadata, edges, earlier-model comparisons, and exact layout coordinates
 against the complete source assets.
 
 ## Caching classes
@@ -106,8 +117,10 @@ Assets are grouped by volatility: HTML and route payloads are short-lived
 (re-validated within minutes of a deploy), content-hashed build assets are
 immutable for a year, and the scientific data (`/data/**`) is long-cached
 with stale-while-revalidate — it changes only when the library is
-regenerated. The initial visualizer graph is 1.70 MB uncompressed (~130 KB
-gzip); the complete 9.98 MB graph is fetched only for one-copy models.
+regenerated. The app loads its initial graph from a content-hashed URL so cached
+copies always match the graph filters in that build. The same 2.39 MB asset
+(224 KiB with gzip) is available at `/data/network_data_initial.json`. The
+complete 9.98 MB graph is fetched when the minimum copy count is one.
 The two-group layout is 74 KB, instead of fetching the 12.69 MB aggregate.
 
 ## Design decisions

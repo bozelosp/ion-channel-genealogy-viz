@@ -50,7 +50,7 @@ export default function LineageExplorer({
   const parent = node.parent >= 0 ? nodes[node.parent] : null;
   const origin = nodes[node.origin];
   const graphQuery = new URLSearchParams({ q: node.id });
-  if (node.copies < 2) graphQuery.set('copies', '1');
+  if (node.copies === 0) graphQuery.set('copies', '1');
 
   const totalCopies = nodes.reduce((sum, n) => sum + n.copies, 0);
   const origins = nodes.filter((n) => n.parent < 0).length;

@@ -77,29 +77,47 @@ function pathExists(p) {
     .catch(() => false);
 }
 
-function sanitizeLabel(rawLabel) {
-  if (!rawLabel) return 'baseline';
-  const trimmed = rawLabel.trim();
-  if (!trimmed) return 'baseline';
-  const numeric = Number(trimmed);
-  if (!Number.isNaN(numeric)) {
-    return `${numeric}\u00b0C`;
+function conditionLabel(condition) {
+  if (!condition) return 'baseline';
+  const tokens = condition.split('_');
+  // These are the temperatures used in the published rate tables. Other qualifiers keep their source names.
+  if (['6.3', '23', '37'].includes(tokens.at(-1)) && tokens.every((token) => token.length > 0 && Number.isFinite(Number(token)))) {
+    tokens[tokens.length - 1] += '°C';
+    return tokens.join(' · ');
   }
-  return trimmed.replace(/_/g, ' ');
+  return condition;
 }
 
-function splitSeriesByState(seriesMap) {
-  const grouped = new Map();
-  if (!seriesMap || typeof seriesMap !== 'object') return grouped;
-  for (const [key, values] of Object.entries(seriesMap)) {
-    if (!Array.isArray(values) || values.length === 0) continue;
-    const [base, suffix] = key.split('_', 2);
-    if (!grouped.has(base)) {
-      grouped.set(base, []);
+export function planGateSeries(model, statesFilter = null) {
+  const grids = model?.RATE_VALS_V ?? {};
+  const declaredStates = Array.isArray(model?.STATES)
+    ? model.STATES.filter((name) => typeof name === 'string' && name.length).sort((a, b) => b.length - a.length)
+    : [];
+  const gates = new Map();
+  const omitted = [];
+  const gaps = [];
+  for (const [panel, table] of [['steady', model?.RATE_VALS_SS], ['tau', model?.RATE_VALS_TAU]]) {
+    for (const [key, values] of Object.entries(table ?? {})) {
+      if (!Array.isArray(values) || !values.length) continue;
+      const state = declaredStates.find((name) => key === name || key.startsWith(name + '_')) ?? key.split('_')[0];
+      if (statesFilter && !statesFilter.has(state)) continue;
+      const voltage = grids[key] ?? grids[state];
+      if (!Array.isArray(voltage) || voltage.length !== values.length || !voltage.every(Number.isFinite)) {
+        const points = Array.isArray(voltage) ? voltage.length : 0;
+        omitted.push(`${panel} ${key} (${values.length} values, ${points} voltage coordinates)`);
+        continue;
+      }
+      const measured = values.filter(Number.isFinite).length;
+      if (!measured || !values.every((value) => value === null || Number.isFinite(value))) {
+        omitted.push(`${panel} ${key} (missing or invalid rate values)`);
+        continue;
+      }
+      if (measured < values.length) gaps.push(`${panel} ${key} (${measured}/${values.length} measured)`);
+      if (!gates.has(state)) gates.set(state, { steady: [], tau: [] });
+      gates.get(state)[panel].push({ label: conditionLabel(key.slice(state.length + 1)), voltage, values });
     }
-    grouped.get(base).push({ label: sanitizeLabel(suffix), values });
   }
-  return grouped;
+  return { gates, omitted, gaps };
 }
 
 function formatTitle(channel, modelName, stateName) {
@@ -138,7 +156,7 @@ function createProgressTracker(total, label) {
 }
 
 function runPythonPlotter(payload) {
-  const pythonCode = `import json, math, os, sys, tempfile, time
+  const pythonCode = String.raw`import json, math, os, sys, tempfile, time
 import pathlib
 
 import matplotlib
@@ -177,9 +195,11 @@ def format_seconds(value):
     return f"{minutes}:{seconds:02d}"
 
 def render_state(fig_cfg):
-    voltage = fig_cfg['voltage']
     steady_series = fig_cfg['steady']
     tau_series = fig_cfg['tau']
+    conditions = list(dict.fromkeys(series['label'] for series in steady_series + tau_series))
+    palette = plt.get_cmap('tab10' if len(conditions) <= 10 else 'tab20')
+    colors = {label: palette(index % palette.N) for index, label in enumerate(conditions)}
     outfile = pathlib.Path(fig_cfg['output'])
     outfile.parent.mkdir(parents=True, exist_ok=True)
 
@@ -192,57 +212,58 @@ def render_state(fig_cfg):
 
     for series in steady_series:
         ax_ss.plot(
-            voltage,
+            series['voltage'],
             series['values'],
             label=series['label'],
+            color=colors[series['label']],
             linewidth=2.3,
             solid_capstyle='round',
         )
 
     ax_ss.set_title('Steady-state activation')
     ax_ss.set_xlabel('Membrane voltage (mV)')
-    ax_ss.set_ylabel('Probability')
-    ax_ss.set_ylim(-0.05, 1.05)
+    ax_ss.set_ylabel('Steady-state value')
+    measured = [value for series in steady_series for value in series['values'] if value is not None]
+    low = min([0] + measured)
+    high = max([1] + measured)
+    margin = (high - low) * 0.05
+    ax_ss.set_ylim(low - margin, high + margin)
+    if low < 0 or high > 1:
+        ax_ss.axhspan(0, 1, color='#64748b', alpha=0.1)
 
     tau_y_min = math.inf
     tau_y_max = 0
     for series in tau_series:
         values = series['values']
         ax_tau.plot(
-            voltage,
+            series['voltage'],
             values,
             label=series['label'],
+            color=colors[series['label']],
             linewidth=2.3,
             solid_capstyle='round',
         )
-        tau_y_min = min(tau_y_min, min(values))
-        tau_y_max = max(tau_y_max, max(values))
+        measured = [value for value in values if value is not None]
+        tau_y_min = min(tau_y_min, min(measured))
+        tau_y_max = max(tau_y_max, max(measured))
 
     ax_tau.set_title('Time constant (ms)')
     ax_tau.set_xlabel('Membrane voltage (mV)')
     ax_tau.set_ylabel('Tau (ms)')
 
-    if tau_y_max / max(tau_y_min, 1e-6) > 25:
+    if tau_series and tau_y_min > 0 and tau_y_max / tau_y_min > 25:
         ax_tau.set_yscale('log')
         ax_tau.yaxis.set_major_formatter(ScalarFormatter())
-    else:
+    elif tau_y_min >= 0:
         ax_tau.set_ylim(bottom=0)
 
-    handles, labels = ax_ss.get_legend_handles_labels()
-    if not handles:
-        handles, labels = ax_tau.get_legend_handles_labels()
-    if handles:
-        fig.legend(
-            handles,
-            labels,
-            loc='upper center',
-            bbox_to_anchor=(0.5, 1.02),
-            ncol=min(3, len(labels)),
-            frameon=False,
-            fontsize=10,
-        )
+    for ax in (ax_ss, ax_tau):
+        handles, labels = ax.get_legend_handles_labels()
+        if handles:
+            ax.legend(handles, labels, loc='upper center', bbox_to_anchor=(0.5, -0.18),
+                      ncol=min(2, len(labels)), frameon=False, fontsize=8)
 
-    fig.suptitle(fig_cfg['title'], fontsize=16, color='#0f172a', y=1.05)
+    fig.suptitle(fig_cfg['title'], fontsize=16, color='#0f172a')
     descriptor, temporary = tempfile.mkstemp(
         prefix=f'.{outfile.name}.',
         suffix='.tmp.png',
@@ -292,8 +313,8 @@ if states:
       }
     });
 
-    child.stdin.write(JSON.stringify(payload));
-    child.stdin.end();
+    child.stdin.on('error', (error) => { if (error.code !== 'EPIPE') reject(error); });
+    child.stdin.end(JSON.stringify(payload));
   });
 }
 
@@ -312,26 +333,17 @@ async function main() {
 
     for (const [modelName, modelData] of Object.entries(models)) {
       const safeModelName = safePathSegment(modelName, 'model name');
-      const voltageSeries = modelData?.RATE_VALS_V ?? {};
-      const steadySeries = splitSeriesByState(modelData?.RATE_VALS_SS ?? {});
-      const tauSeries = splitSeriesByState(modelData?.RATE_VALS_TAU ?? {});
-
-      for (const [stateName, voltage] of Object.entries(voltageSeries)) {
-        if (!Array.isArray(voltage) || voltage.length === 0) continue;
-        if (targetStates && !targetStates.has(stateName)) continue;
+      const { gates, omitted, gaps } = planGateSeries(modelData, targetStates);
+      if (omitted.length) {
+        console.warn(`Omitted ${channel}/${modelName}: ${omitted.join(', ')}`);
+      }
+      if (gaps.length) console.warn(`Gaps in ${channel}/${modelName}: ${gaps.join(', ')}`);
+      for (const [stateName, { steady, tau }] of gates) {
         const safeStateName = safePathSegment(stateName, 'state name');
-
-        const steady = steadySeries.get(stateName) ?? [];
-        const tau = tauSeries.get(stateName) ?? [];
-        if (steady.length === 0 && tau.length === 0) continue;
-
         const markdownDir = resolveWithin(markdownRoot, safeChannel, safeModelName);
         const imagesDir = resolveWithin(markdownDir, 'images');
         const outputPath = resolveWithin(imagesDir, `${safeStateName}_summary.png`);
         await assertWritableWithin(markdownRoot, imagesDir, 'plot output directory');
-        if (!options.dryRun) {
-          await fs.mkdir(imagesDir, { recursive: true });
-        }
         await assertWritableWithin(markdownRoot, outputPath, 'plot output file');
 
         const destinationExists = await pathExists(outputPath);
@@ -344,7 +356,6 @@ async function main() {
           title: formatTitle(channel, modelName, stateName),
           output: outputPath,
           figsize: [8.5, 4.5],
-          voltage,
           steady,
           tau,
         });
@@ -377,8 +388,9 @@ async function main() {
   console.log(`Rendered ${pythonPayload.states.length} omnimodel plot(s).`);
 }
 
-main().catch((error) => {
-  console.error('Failed to render omnimodel plots:');
-  console.error(error.message ?? error);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main().catch((error) => {
+    console.error('Failed to render omnimodel plots:', error.message ?? error);
+    process.exitCode = 1;
+  });
+}

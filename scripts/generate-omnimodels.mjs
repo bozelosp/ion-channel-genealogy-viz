@@ -11,6 +11,7 @@ import {
   resolveWithin,
   safePathSegment,
 } from './path-safety.mjs';
+import { replaceReportCatalog } from './report-catalog.mjs';
 import { loadSupermodelJson } from './load-supermodel-json.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -99,7 +100,7 @@ Options:
   --out-markdown <path>   Directory to write markdown output (default: ${DEFAULT_MARKDOWN_ROOT})
   --out-data <path>       Path to compact generated index JSON (default: ${DEFAULT_GENERATED_DATA})
   --out-reports <path>    Directory for per-model report JSON (default: ${DEFAULT_REPORTS_ROOT})
-  --clean                 Remove previously generated data file before writing a new one
+  --clean                 Replace all files in the generated reports directory
   -h, --help              Show this help message
 `);
 }
@@ -323,13 +324,6 @@ async function writeGeneratedReportFiles(reportsRoot, reports) {
   }
 }
 
-async function cleanGeneratedData(generatedDataFile, reportsRoot) {
-  const safeDataFile = await assertRemovableWithin(GENERATED_DATA_ROOT, generatedDataFile, 'generated data file');
-  const safeReportsRoot = await assertRemovableWithin(GENERATED_DATA_ROOT, reportsRoot, 'reports root');
-  await fs.rm(safeDataFile, { force: true });
-  await fs.rm(safeReportsRoot, { force: true, recursive: true });
-}
-
 function validateGeneratorDataset(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('Supermodel data must be an object keyed by channel');
@@ -363,62 +357,55 @@ async function main() {
   const options = parseArgs();
   const data = loadSupermodelJson(options.source);
   const channelKeys = validateGeneratorDataset(data);
+  if ([options.source, options.markdownDir].some((file) => file === options.reportsRoot || file.startsWith(options.reportsRoot + path.sep))) {
+    throw new Error('The reports directory must be separate from the source and Markdown output');
+  }
 
   if (options.cleanData) {
-    await cleanGeneratedData(options.generatedDataFile, options.reportsRoot);
+    await assertRemovableWithin(GENERATED_DATA_ROOT, options.generatedDataFile, 'generated data file');
+    await assertRemovableWithin(GENERATED_DATA_ROOT, options.reportsRoot, 'reports root');
   }
 
   options.markdownDir = await ensureRealDirectory(options.markdownDir, 'markdown root');
 
-  const slugTracker = new Map();
-  const reports = [];
-  let markdownCount = 0;
+  const totalTasks = channelKeys.reduce((sum, channel) => sum + Object.keys(data[channel]).length, 0);
+  await replaceReportCatalog(options.generatedDataFile, options.reportsRoot, options.cleanData, async (indexFile, reportDir) => {
+    const slugTracker = new Map();
+    const reports = [];
+    const progress = createProgressTracker(totalTasks, 'Generating omnimodel markdown');
+    let processedTasks = 0;
 
-  const totalTasks = channelKeys.reduce((sum, channel) => {
-    const models = data[channel];
-    if (!models || typeof models !== 'object') return sum;
-    return sum + Object.keys(models).length;
-  }, 0);
-  const progress = createProgressTracker(totalTasks, 'Generating omnimodel markdown');
-  let processedTasks = 0;
+    for (const channel of channelKeys) {
+      const safeChannel = safePathSegment(channel, 'channel');
+      const models = data[channel];
+      const modelEntries = Object.entries(models).sort((a, b) => a[0].localeCompare(b[0]));
+      for (const [modelName, modelData] of modelEntries) {
+        const safeModelName = safePathSegment(modelName, 'model name');
+        const routeSlugBase = sanitizeRouteSlug(modelName);
+        const routeSlug = ensureUniqueSlug(slugTracker, channel, routeSlugBase);
+        const report = buildReport(channel, modelName, routeSlug, modelData);
+        reports.push(report);
 
-  for (const channel of channelKeys) {
-    const safeChannel = safePathSegment(channel, 'channel');
-    const models = data[channel];
-    const modelEntries = Object.entries(models).sort((a, b) => a[0].localeCompare(b[0]));
-    for (const [modelName, modelData] of modelEntries) {
-      const safeModelName = safePathSegment(modelName, 'model name');
-      const routeSlugBase = sanitizeRouteSlug(modelName);
-      const routeSlug = ensureUniqueSlug(slugTracker, channel, routeSlugBase);
-      const report = buildReport(channel, modelName, routeSlug, modelData);
-      reports.push(report);
-
-      const markdownDir = resolveWithin(options.markdownDir, safeChannel, safeModelName);
-      await assertWritableWithin(options.markdownDir, markdownDir, 'markdown model directory');
-      const imageSection = await collectImageMarkdown(markdownDir);
-      const markdownContent = buildMarkdown(channel, modelName, modelData, imageSection);
-      await writeMarkdownFile(options.markdownDir, channel, modelName, markdownContent);
-      markdownCount += 1;
-      processedTasks += 1;
-      progress.update(processedTasks);
+        const markdownDir = resolveWithin(options.markdownDir, safeChannel, safeModelName);
+        await assertWritableWithin(options.markdownDir, markdownDir, 'markdown model directory');
+        const imageSection = await collectImageMarkdown(markdownDir);
+        const markdownContent = buildMarkdown(channel, modelName, modelData, imageSection);
+        await writeMarkdownFile(options.markdownDir, channel, modelName, markdownContent);
+        processedTasks += 1;
+        progress.update(processedTasks);
+      }
     }
-  }
 
-  reports.sort((a, b) => {
-    const channelCompare = a.channel.localeCompare(b.channel);
-    if (channelCompare !== 0) return channelCompare;
-    return a.originalSlug.localeCompare(b.originalSlug);
+    reports.sort((a, b) => {
+      const channelCompare = a.channel.localeCompare(b.channel);
+      if (channelCompare !== 0) return channelCompare;
+      return a.originalSlug.localeCompare(b.originalSlug);
+    });
+    await writeGeneratedReportFiles(reportDir, reports);
+    await writeGeneratedDataFile(indexFile, reports);
   });
 
-  await writeGeneratedDataFile(options.generatedDataFile, reports);
-  await writeGeneratedReportFiles(options.reportsRoot, reports);
-
-  if (totalTasks === 0) {
-    console.log('No omnimodel markdown to generate.');
-  } else {
-    progress.update(totalTasks);
-    console.log(`Generated ${markdownCount} markdown files.`);
-  }
+  console.log(`Generated ${totalTasks} markdown files.`);
   console.log(`Generated data file: ${options.generatedDataFile}`);
   console.log(`Generated report files: ${options.reportsRoot}`);
 }

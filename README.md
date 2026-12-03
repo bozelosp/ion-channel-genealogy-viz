@@ -27,7 +27,7 @@ application shows an explicit error rather than substitute content.
 Source-code diffs run in a browser worker with bounded input, output, and
 execution time, rendered inside a unique-origin sandbox.
 
-The default graph loads only models meeting the initial two-copy threshold. In the measured default view, this reduced transferred graph data from 1,087,261 to 176,684 bytes (84%). Lowering the threshold loads the full graph.
+The default graph loads the 1,592 implementations represented by at least two source files. A copy count includes the representative file and every identical file. Lowering the filter to one loads all 4,820 implementations across 11,379 files.
 
 Design details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
 Security model: [docs/SECURITY.md](docs/SECURITY.md)

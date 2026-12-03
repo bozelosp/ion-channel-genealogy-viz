@@ -17,7 +17,8 @@ import path from 'node:path';
 import fsSync from 'node:fs';
 import { promises as fs } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { acquireProcessLock, removeRecordSync } from './process-lock.mjs';
+import { catalogChecksum, checksumName } from './report-catalog.mjs';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -66,7 +67,7 @@ function heldPath(index) {
 }
 
 function restoreSync(reason) {
-  if (!ownsLock) return;
+  if (!buildLock) return;
   if (!pathExistsSync(HOLDING_DIR)) return;
   const info = fsSync.lstatSync(HOLDING_DIR);
   if (!info.isDirectory() || info.isSymbolicLink()) {
@@ -108,78 +109,7 @@ function restoreSync(reason) {
   }
 }
 
-let ownsLock = false;
-const lockToken = randomUUID();
-const ownerName = `owner-${process.pid}-${lockToken}`;
-const ownerPath = path.join(LOCK_DIR, ownerName);
-
-function releaseLockSync() {
-  if (!ownsLock) return;
-  ownsLock = false;
-  removeRecordSync(ownerPath);
-  try { fsSync.rmdirSync(LOCK_DIR); } catch (error) {
-    // Another owner may have atomically installed a nonempty lock after we
-    // removed our record. Never remove its files or its directory.
-    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
-  }
-}
-
-function removeRecordSync(file) {
-  try { fsSync.unlinkSync(file); } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-}
-
-function processIsAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid build lock PID; leaving it untouched');
-  try { process.kill(pid, 0); return true; } catch (error) {
-    if (error.code === 'ESRCH') return false;
-    throw error; // A permission failure is not proof that the owner is dead.
-  }
-}
-
-// ---------------------------------------------------------------------------
-
-function acquireLock() {
-  // Publish a complete, nonempty directory in one atomic rename. Unlike
-  // mkdir + a shared PID filename, no empty acquisition window or reused
-  // record name lets a stale reclaimer delete a new owner's lock.
-  const prepared = fsSync.mkdtempSync(`${LOCK_DIR}-`);
-  const record = path.join(prepared, ownerName);
-  fsSync.writeFileSync(record, '', { flag: 'wx', mode: 0o600 });
-  try {
-    try {
-      fsSync.renameSync(prepared, LOCK_DIR);
-    } catch (error) {
-      if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
-      const info = fsSync.lstatSync(LOCK_DIR);
-      if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Build lock is not a real directory');
-      const names = fsSync.readdirSync(LOCK_DIR);
-      for (const name of names) {
-        const match = /^(?:owner|child)-(\d+)-[0-9a-f-]{36}$/.exec(name);
-        const fileInfo = fsSync.lstatSync(path.join(LOCK_DIR, name));
-        if (!match || !fileInfo.isFile() || fileInfo.isSymbolicLink()) {
-          throw new Error('Invalid build lock record; leaving it untouched');
-        }
-        if (processIsAlive(Number(match[1]))) throw new Error(`another build (pid ${match[1]}) holds ${LOCK_DIR}`);
-      }
-      console.error('build-static: clearing stale lock from a dead build');
-      // Only delete the exact dead records observed above. Every owner and
-      // child has a unique filename; rmdir cannot remove a new nonempty lock.
-      for (const name of names) removeRecordSync(path.join(LOCK_DIR, name));
-      try { fsSync.rmdirSync(LOCK_DIR); } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-      fsSync.renameSync(prepared, LOCK_DIR);
-    }
-    ownsLock = true;
-  } finally {
-    if (pathExistsSync(prepared)) {
-      removeRecordSync(record);
-      fsSync.rmdirSync(prepared);
-    }
-  }
-}
+let buildLock;
 
 // Children run via async spawn so the event loop stays free and signal
 // handlers fire immediately (spawnSync would defer them until the child
@@ -195,13 +125,13 @@ function runChild(args, env) {
   throwIfInterrupted();
   return new Promise((resolve, reject) => {
     currentChild = spawn(process.execPath, [
-      path.join(REPO_ROOT, 'scripts', 'run-build-child.mjs'), ownerPath, lockToken, ...args,
+      path.join(REPO_ROOT, 'scripts', 'run-build-child.mjs'), buildLock.ownerPath, buildLock.token, ...args,
     ], {
       cwd: REPO_ROOT,
       stdio: 'inherit',
       env: env ? { ...process.env, ...env } : process.env,
     });
-    const childRecord = currentChild.pid ? path.join(LOCK_DIR, `child-${currentChild.pid}-${lockToken}`) : null;
+    const childRecord = currentChild.pid ? path.join(LOCK_DIR, `child-${currentChild.pid}-${buildLock.token}`) : null;
     currentChild.on('error', reject);
     currentChild.on('close', (code, signal) => {
       currentChild = null;
@@ -228,7 +158,7 @@ function installSafetyHandlers() {
 }
 
 async function run() {
-  acquireLock();
+  buildLock = acquireProcessLock(LOCK_DIR, 'build');
   installSafetyHandlers();
 
   // Recover from a previous run that died with exclusions still held.
@@ -262,9 +192,10 @@ async function run() {
   const visualizerAssets = await runChild([path.join(REPO_ROOT, 'scripts', 'generate-visualizer-assets.mjs')]);
   throwIfInterrupted();
   if (visualizerAssets !== 0) throw new Error('visualizer asset generation failed');
-  const expectedReportCount = JSON.parse(
-    await fs.readFile(path.join(REPO_ROOT, 'public', 'data', 'omnimodel-index.json'), 'utf8'),
-  ).length;
+  const expectedIndex = await fs.readFile(path.join(REPO_ROOT, 'public', 'data', 'omnimodel-index.json'));
+  const indexEntries = JSON.parse(expectedIndex);
+  const expectedReportCount = indexEntries.length;
+  const expectedChecksum = await fs.readFile(path.join(REPO_ROOT, 'public', 'data', 'omnimodel-reports', checksumName), 'utf8');
 
   // Stale generated route types from dev/server builds reference the
   // excluded paths, so export builds always start from a clean build dir.
@@ -334,11 +265,29 @@ async function run() {
     throw new Error(`Expected ${expectedReportCount} report objects in export, found ${reportCount}`);
   }
 
+  const exportedIndex = await fs.readFile(path.join(OUT_DIR, 'data', 'omnimodel-index.json'));
+  const reportsRoot = path.join(OUT_DIR, 'data', 'omnimodel-reports');
+  if (!exportedIndex.equals(expectedIndex) ||
+      await fs.readFile(path.join(reportsRoot, checksumName), 'utf8') !== expectedChecksum ||
+      await catalogChecksum(exportedIndex, reportsRoot) !== expectedChecksum) {
+    throw new Error('Exported index and report contents do not match the same catalog generation');
+  }
+
   const shellIndexPayload = JSON.parse(
     await fs.readFile(path.join(OUT_DIR, 'data', 'omnimodel-shell-index.json'), 'utf8'),
   );
   if (shellIndexPayload.count !== expectedReportCount) {
     throw new Error(`Shell index count ${shellIndexPayload.count} != ${expectedReportCount}`);
+  }
+
+  for (const { channel, originalSlug, routeSlug, title } of indexEntries) {
+    const key = (channel + '/' + originalSlug).toLowerCase();
+    const route = (channel + '/' + routeSlug).toLowerCase();
+    const entry = shellIndexPayload.models?.[key];
+    if (!entry || entry[0] !== channel || entry[1] !== originalSlug || entry[2] !== routeSlug ||
+        entry[3] !== title || shellIndexPayload.byRoute?.[route] !== key) {
+      throw new Error(`Shell entry for ${key} does not match the report catalog`);
+    }
   }
 
   const plotCount = await countFiles(
@@ -375,7 +324,8 @@ try {
   try {
     restoreSync(null);
   } finally {
-    releaseLockSync();
+    buildLock?.release();
+    buildLock = undefined;
   }
   if (interrupted) process.exitCode = interrupted === 'SIGINT' ? 130 : 143;
 }

@@ -31,7 +31,7 @@ export default async function Home() {
   const network = (await loadNetworkData()) as { nodes?: unknown; links?: unknown };
   const lineage = buildLineage(network, LINEAGE_FILE, LINEAGE_ORIGIN);
   const layout = layoutLineage(lineage);
-  const fileCount = count(network.nodes, 'nodes');
+  const implementationCount = count(network.nodes, 'nodes');
   const linkCount = count(network.links, 'links');
   const reportChannels = new Set(omnimodelIndex.map((report) => report.channel.toLowerCase()));
   const channels = getVisibleIonClassOptions().filter((channel) => reportChannels.has(channel.toLowerCase()));
@@ -106,7 +106,7 @@ export default async function Home() {
 
           <nav aria-label="Tools" className="mt-6 grid grid-cols-[repeat(auto-fit,minmax(min(300px,100%),1fr))] gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 dark:border-slate-800 dark:bg-slate-800">
             {[
-              { href: '/visualizer', title: 'Genealogy graph', detail: `${format(fileCount)} .mod files · ${format(linkCount)} similarity links` },
+              { href: '/visualizer', title: 'Genealogy graph', detail: `${format(implementationCount)} distinct implementations · ${format(linkCount)} similarity links` },
               { href: '/omnimodels', title: 'Kinetic reports', detail: `${format(omnimodelIndex.length)} models · ${channels.join(', ')}` },
               { href: EXAMPLE_COMPARISON, title: 'Source comparison', detail: 'line-level diff of any two files' },
             ].map((tool) => (

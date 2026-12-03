@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { catalogChecksum, checksumName } from './report-catalog.mjs';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,7 +53,7 @@ async function fixture(t) {
   await write('package.json', '{"type":"module"}');
   await write('scripts/generate-shell-index.mjs', `
     import fs from 'node:fs';
-    fs.writeFileSync('public/data/omnimodel-shell-index.json', JSON.stringify({count: 1}));
+    fs.writeFileSync('public/data/omnimodel-shell-index.json', JSON.stringify({count: 1, models: {'na/one.mod': ['Na','one.mod','one','one.mod',[]]}, byRoute: {'na/one':'na/one.mod'}}));
   `);
   await write('scripts/generate-visualizer-assets.mjs', `
     import fs from 'node:fs';
@@ -63,16 +64,24 @@ async function fixture(t) {
     }
   `);
   await fs.copyFile(SCRIPT, file('scripts/build-static.mjs'));
-  await fs.copyFile(new URL('./run-build-child.mjs', import.meta.url), file('scripts/run-build-child.mjs'));
-  await write('public/data/omnimodel-index.json', '[{"channel":"Na"}]');
+  for (const helper of ['run-build-child.mjs', 'process-lock.mjs', 'report-catalog.mjs', 'path-safety.mjs']) {
+    await fs.copyFile(new URL('./' + helper, import.meta.url), file('scripts', helper));
+  }
+  const index = '[{"channel":"Na","originalSlug":"one.mod","routeSlug":"one","title":"one.mod"}]';
+  await write('public/data/omnimodel-index.json', index);
+  await write('public/data/omnimodel-reports/na/one.json', '{"rate":1}');
+  await write('public/data/omnimodel-reports/' + checksumName, await catalogChecksum(index, file('public/data/omnimodel-reports')));
   for (const relative of EXCLUDED) await write(`${relative}/route.ts`, 'original source\n');
   await write('node_modules/next/dist/bin/next', `
     import fs from 'node:fs';
     import path from 'node:path';
     const write = (name, data) => { fs.mkdirSync(path.dirname(name), {recursive: true}); fs.writeFileSync(name, data); };
-    for (const name of ['index.html','404.html','robots.txt','data/omnimodel-index.json','data/network_data.json','data/network_data_initial.json','data/fixed_location_circles.json','data/network_data_16_oct_2019_1.json','data/omnimodel-reports/one.json','data/omnimodels/plot.png']) write('out/'+name, 'fixture');
+    for (const name of ['index.html','404.html','robots.txt','data/omnimodel-index.json','data/network_data.json','data/network_data_initial.json','data/fixed_location_circles.json','data/network_data_16_oct_2019_1.json','data/omnimodels/plot.png']) write('out/'+name, 'fixture');
+    fs.copyFileSync('public/data/omnimodel-index.json', 'out/data/omnimodel-index.json');
+    fs.cpSync('public/data/omnimodel-reports','out/data/omnimodel-reports',{recursive:true});
+    if (process.env.STUB_MIXED_REPORT === '1') write('out/data/omnimodel-reports/na/one.json', '{"rate":2}');
     for (let count = 2; count <= 25; count++) write('out/data/fixed-location-circles/' + count + '.json', 'fixture');
-    write('out/data/omnimodel-shell-index.json', '{"count":1}');
+    fs.copyFileSync('public/data/omnimodel-shell-index.json', 'out/data/omnimodel-shell-index.json');
     if (process.env.STUB_HOLD === '1') {
       fs.writeFileSync('.stub-pid', String(process.pid));
       process.on('SIGTERM', () => {
@@ -117,6 +126,14 @@ test('ordinary builds preserve uncommitted route edits and the canonical model c
     assert.equal(await exists(f.file('out/data/network_data_16_oct_2019_1.json')), true);
     await f.intact('legitimate uncommitted edit\n');
   }
+});
+
+test('a changed rate with the same report ID and count fails export verification', async (t) => {
+  const f = await fixture(t);
+  const result = await f.run({ STUB_MIXED_REPORT: '1' }).result;
+  assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /do not match the same catalog generation/);
+  await f.intact();
 });
 
 test('a rejected competitor cannot restore files or release the owner lock; SIGTERM waits for the child', async (t) => {
