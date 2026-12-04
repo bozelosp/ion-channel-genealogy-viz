@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planGateSeries } from './render-omnimodel-plots.mjs';
+import { halfCrossing, planGateSeries, steadyStateCrossings } from '../lib/gateSeries.ts';
 
 test('each panel keeps its own conditions, values and correct voltage grid', () => {
   const model = {
@@ -44,4 +44,28 @@ test('a missing rate sample leaves a gap at its recorded voltage', () => {
   assert.deepEqual(gates.get('m').steady[0].values, [0.1, null, 0.9]);
   assert.deepEqual(gaps, ['steady m_6.3 (2/3 measured)']);
   assert.deepEqual(omitted, ['tau m (missing or invalid rate values)']);
+});
+
+test('half crossings use increasing voltage for direction and interpolate on nonuniform grids', () => {
+  const x = [-80, -60, 0];
+  const y = [0.1, 0.25, 1];
+  assert.equal(halfCrossing(x, y).direction, 'Increasing');
+  assert.ok(Math.abs(halfCrossing(x, y).voltage + 40) < 1e-12);
+  assert.equal(halfCrossing([...x].reverse(), [...y].reverse()).direction, 'Increasing');
+  assert.ok(Math.abs(halfCrossing([...x].reverse(), [...y].reverse()).voltage + 40) < 1e-12);
+  assert.deepEqual(halfCrossing(x, [1, 0.5, 0]), { voltage: -60, direction: 'Decreasing' });
+});
+
+test('half crossings exclude incomplete, unbracketed and ambiguous series', () => {
+  for (const [x, y] of [
+    [[-10, 10], [0.5, 1]], [[-10, 10], [0, 0.4]], [[-10, 0, 10], [0, null, 1]],
+    [[-10, 0, 0, 10], [0, 0.25, 0.5, 1]], [[-10, 10, 5], [0, 0.5, 1]],
+    [[-10, 0, 5, 10], [0, 0.5, 0.5, 1]], [[-10, 0, 5, 10], [0, 0.4, 0.3, 1]],
+    [[-10, 10], [-0.1, 1]], [[-10, 10], [0, 1.1]], [[-10, 10], [0, NaN]],
+  ]) assert.equal(halfCrossing(x, y), null);
+  const model = { STATES: ['a_b'], RATE_VALS_V: { a_b: [-60, 0], other: [0] },
+    RATE_VALS_SS: { 'a_b_37': [1, 0], other: [0, 1], no_data: [] }, RATE_VALS_TAU: { a_b: [1, 0] } };
+  const { rows, total } = steadyStateCrossings(model);
+  assert.equal(total, 3);
+  assert.deepEqual(rows, [{ gate: 'a_b', key: 'a_b_37', condition: '37°C', voltage: -30, direction: 'Decreasing' }]);
 });

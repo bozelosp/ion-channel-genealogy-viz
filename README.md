@@ -6,6 +6,8 @@ Explore source-code similarity across 4,820 Hodgkin–Huxley ion-channel models 
 
 Two potassium-channel files in ModelDB entries [2796](https://modeldb.science/2796) and [101629](https://modeldb.science/101629) score **98.75%** on the graph's Levenshtein similarity measure. The second file adds a parameter, `sh = 24`, and uses it to shift the voltage terms in the gating equations.
 
+In the tabulated baseline curves for these two entries, the rising `n` gate reaches 0.5 at 11.03 and 35.01 mV, respectively. The falling `l` gate reaches 0.5 at −56.00 and −32.00 mV. Both crossings shift by about +24 mV. Each model report lists the interpolated crossings for its recorded conditions.
+
 **[Open this comparison →](https://icg-explorer.org/compare?left=2796_kaprox-ID-1&right=101629_kaprox-ID-1)**
 
 [![Source comparison of kaprox.mod showing the added voltage shift](docs/kaprox-comparison.jpg)](https://icg-explorer.org/compare?left=2796_kaprox-ID-1&right=101629_kaprox-ID-1)

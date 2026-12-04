@@ -10,6 +10,7 @@ import {
   resolveWithin,
   safePathSegment,
 } from './path-safety.mjs';
+import { planGateSeries } from '../lib/gateSeries.ts';
 import { loadSupermodelJson } from './load-supermodel-json.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -75,49 +76,6 @@ function pathExists(p) {
     .access(p)
     .then(() => true)
     .catch(() => false);
-}
-
-function conditionLabel(condition) {
-  if (!condition) return 'baseline';
-  const tokens = condition.split('_');
-  // These are the temperatures used in the published rate tables. Other qualifiers keep their source names.
-  if (['6.3', '23', '37'].includes(tokens.at(-1)) && tokens.every((token) => token.length > 0 && Number.isFinite(Number(token)))) {
-    tokens[tokens.length - 1] += '°C';
-    return tokens.join(' · ');
-  }
-  return condition;
-}
-
-export function planGateSeries(model, statesFilter = null) {
-  const grids = model?.RATE_VALS_V ?? {};
-  const declaredStates = Array.isArray(model?.STATES)
-    ? model.STATES.filter((name) => typeof name === 'string' && name.length).sort((a, b) => b.length - a.length)
-    : [];
-  const gates = new Map();
-  const omitted = [];
-  const gaps = [];
-  for (const [panel, table] of [['steady', model?.RATE_VALS_SS], ['tau', model?.RATE_VALS_TAU]]) {
-    for (const [key, values] of Object.entries(table ?? {})) {
-      if (!Array.isArray(values) || !values.length) continue;
-      const state = declaredStates.find((name) => key === name || key.startsWith(name + '_')) ?? key.split('_')[0];
-      if (statesFilter && !statesFilter.has(state)) continue;
-      const voltage = grids[key] ?? grids[state];
-      if (!Array.isArray(voltage) || voltage.length !== values.length || !voltage.every(Number.isFinite)) {
-        const points = Array.isArray(voltage) ? voltage.length : 0;
-        omitted.push(`${panel} ${key} (${values.length} values, ${points} voltage coordinates)`);
-        continue;
-      }
-      const measured = values.filter(Number.isFinite).length;
-      if (!measured || !values.every((value) => value === null || Number.isFinite(value))) {
-        omitted.push(`${panel} ${key} (missing or invalid rate values)`);
-        continue;
-      }
-      if (measured < values.length) gaps.push(`${panel} ${key} (${measured}/${values.length} measured)`);
-      if (!gates.has(state)) gates.set(state, { steady: [], tau: [] });
-      gates.get(state)[panel].push({ label: conditionLabel(key.slice(state.length + 1)), voltage, values });
-    }
-  }
-  return { gates, omitted, gaps };
 }
 
 function formatTitle(channel, modelName, stateName) {

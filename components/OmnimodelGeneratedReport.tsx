@@ -1,4 +1,5 @@
 import { Fragment, type ReactElement } from "react";
+import { steadyStateCrossings } from "@/lib/gateSeries";
 import type { GeneratedOmnimodelReport } from "@/lib/omnimodels";
 
 function isPrimitive(value: unknown): value is string | number | boolean | null {
@@ -82,6 +83,10 @@ interface OmnimodelGeneratedReportProps {
 
 export function OmnimodelGeneratedReport({ report, imageUrls = [] }: OmnimodelGeneratedReportProps) {
   const { summary } = report;
+  const tables = Object.fromEntries(report.sections.map(({ key, value }) => [key, value]));
+  const { rows, total } = steadyStateCrossings({
+    STATES: summary.states, RATE_VALS_SS: tables.RATE_VALS_SS, RATE_VALS_V: tables.RATE_VALS_V,
+  });
 
   return (
     <div className="space-y-8">
@@ -113,6 +118,40 @@ export function OmnimodelGeneratedReport({ report, imageUrls = [] }: OmnimodelGe
           Route slug: <code>{report.routeSlug}</code> · Original slug: <code>{report.originalSlug}</code>
         </div>
       </header>
+
+      <section className="space-y-2" aria-labelledby="gate-half-heading">
+        <h2 id="gate-half-heading" className="text-2xl font-semibold">Steady-state gate crossings</h2>
+        {rows.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <caption className="sr-only">Voltage at which each steady-state gate value reaches 0.5</caption>
+              <thead>
+                <tr className="border-b border-slate-300 dark:border-slate-700">
+                  {["Gate", "Recorded condition", "Voltage at 0.5 (mV)", "Gate value as voltage rises"].map((label) => (
+                    <th key={label} scope="col" className="px-2 py-2">{label}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.key} className="border-b border-slate-200 dark:border-slate-800">
+                    <th scope="row" className="px-2 py-1 font-mono">{row.gate}</th>
+                    <td className="px-2 py-1">{row.condition}</td>
+                    <td className="px-2 py-1 tabular-nums">{row.voltage.toFixed(2)}</td>
+                    <td className="px-2 py-1">{row.direction}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          {total === 0 ? "This report has no recorded steady-state curves." : (
+            <>{rows.length} of {total} recorded curves have a unique crossing. Estimates use linear interpolation
+              within complete, monotonic model curves sampled on both sides of 0.5, with gate values from 0 to 1.</>
+          )}
+        </p>
+      </section>
 
       {report.sections.map((section) => (
         <section key={section.key} className="space-y-2">
