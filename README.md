@@ -10,7 +10,7 @@ Two potassium-channel files in ModelDB entries [2796](https://modeldb.science/27
 
 [![Source comparison of kaprox.mod showing the added voltage shift](docs/kaprox-comparison.jpg)](https://icg-explorer.org/compare?left=2796_kaprox-ID-1&right=101629_kaprox-ID-1)
 
-[Explore the similarity graph](https://icg-explorer.org/visualizer) to filter by ion class, change the threshold, and compare model files. **Copy comparison link** shares the displayed pair in left–right order. The [Omnimodel library](https://icg-explorer.org/omnimodels) contains 3,524 reports with fitted parameters, steady states and time constants.
+[Explore the similarity graph](https://icg-explorer.org/visualizer) to filter by ion class, change the threshold, and compare model files. Paste a ModelDB entry link into graph search to find visible groups containing a file from that entry, including identical copies. Set minimum copies to one to include singletons. **Copy comparison link** shares the displayed pair in left–right order. The [Omnimodel library](https://icg-explorer.org/omnimodels) contains 3,524 reports with fitted parameters, steady states and time constants.
 
 Panos Bozelos co-developed the explorer and applied source-code similarity analysis to ion-channel models in his doctoral research. The underlying model collections are credited to ModelDB and the Ion Channel Genealogy project.
 

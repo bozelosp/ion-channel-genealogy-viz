@@ -9,6 +9,21 @@ const full = await readData('network_data.json');
 const initial = await readData('network_data_initial.json');
 const nodeIds = new Set(initial.nodes.map((node) => node.id));
 
+test('ModelDB entry links select the exact accession in visible representatives and copies', () => {
+  const nodes = [
+    { id: 1, original_model: { modelDB_dir: '2796' } },
+    { id: 2, original_model: { modelDB_dir: '27960' }, identical_models: [{ modelDB_dir: 2796 }] },
+    { id: 3, label: 'https://modeldb.science/2796', original_model: { modelDB_dir: '27960' } },
+    { id: 4, identical_models: [{ modelDB_dir: '2796' }] },
+  ];
+  const visible = new Set(['1', '2', '3']);
+  assert.deepEqual([...searchGraph(nodes, visible, ' 2 ')], ['2']);
+  assert.equal(searchGraph(nodes, visible, '4').size, 0);
+  for (const link of ['https://modeldb.science/2796', 'ModelDB.science/2796/?tab=1#files']) {
+    assert.deepEqual([...searchGraph(nodes, visible, link)], ['1', '2']);
+  }
+});
+
 test('filename searches include original and identical-copy filenames within the visible graph', () => {
   const nodes = [
     { id: 1, original_model: { mod_filename: 'H.mod' } },

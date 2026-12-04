@@ -2371,7 +2371,7 @@ export default function Visualizer() {
               className="order-3 w-full md:order-2 md:w-auto md:flex-1 md:max-w-lg"
             >
               <label htmlFor="network-search" className="sr-only">
-                Search nodes
+                Search visible nodes by ID, filename, or ModelDB link
               </label>
               <div className="relative">
                 <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-slate-400 dark:text-slate-500">
@@ -2384,7 +2384,7 @@ export default function Visualizer() {
                   type="search"
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder="Search nodes, IDs, or files..."
+                  placeholder="Node ID, filename, or ModelDB link"
                   className="w-full rounded-md border border-slate-300 bg-white py-2 pl-10 pr-24 text-sm text-slate-900 placeholder-slate-400 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:placeholder-slate-400 dark:focus:border-blue-400 dark:focus:ring-blue-400"
                 />
                 {searchTerm.length > 0 && (
