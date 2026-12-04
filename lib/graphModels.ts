@@ -41,6 +41,26 @@ function endpointId(endpoint: SimilarityLink['source']): string {
   return String(typeof endpoint === 'object' ? endpoint.id : endpoint);
 }
 
+/** Build adjacency on the first comparison, then reuse it across filters and node selections. */
+export function incidentLinkLookup(links: readonly SimilarityLink[]) {
+  let index: Map<string, SimilarityLink[]> | undefined;
+  return (nodeId: NodeId): readonly SimilarityLink[] => {
+    if (!index) {
+      index = new Map<string, SimilarityLink[]>();
+      for (const link of links) {
+        const source = endpointId(link.source);
+        const target = endpointId(link.target);
+        for (const id of source === target ? [source] : [source, target]) {
+          const incident = index.get(id);
+          if (incident) incident.push(link);
+          else index.set(id, [link]);
+        }
+      }
+    }
+    return index.get(String(nodeId)) ?? [];
+  };
+}
+
 export function mostSimilarEarlierNeighbor<T extends DatedNode>(
   node: T,
   links: readonly SimilarityLink[],

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { earliestDatedNodes, mostSimilarEarlierNeighbor, recordedYear, totalCopies } from '../lib/graphModels.ts';
+import { earliestDatedNodes, incidentLinkLookup, mostSimilarEarlierNeighbor, recordedYear, totalCopies } from '../lib/graphModels.ts';
 import { searchGraph } from '../lib/graphSearch.ts';
 
 const readData = async (name) => JSON.parse(await readFile(new URL(`../public/data/${name}`, import.meta.url), 'utf8'));
@@ -86,6 +86,13 @@ test('single-model comparison uses the strongest visible strictly earlier link, 
     { source: 0, target: 4, weight: 99 },
     { source: 5, target: 0, weight: 95 },
   ];
+  const incident = incidentLinkLookup(links);
+  for (const node of nodes) {
+    for (const threshold of [75, 90, 91]) {
+      assert.equal(mostSimilarEarlierNeighbor(node, incident(node.id), byId, visible, threshold),
+        mostSimilarEarlierNeighbor(node, links, byId, visible, threshold));
+    }
+  }
   assert.equal(mostSimilarEarlierNeighbor(nodes[0], links, byId, visible, 90), nodes[1]);
   assert.equal(mostSimilarEarlierNeighbor(nodes[0], links, byId, visible, 91), undefined);
   assert.equal(mostSimilarEarlierNeighbor(nodes[4], links, byId, visible, 75), undefined);

@@ -4,7 +4,7 @@
 import NextLink from 'next/link';
 import { ComparisonLinkButton } from '@/components/ComparisonLinkButton';
 import { searchGraph } from '@/lib/graphSearch';
-import { earliestDatedNodes, mostSimilarEarlierNeighbor, recordedYear, totalCopies } from '@/lib/graphModels';
+import { earliestDatedNodes, incidentLinkLookup, mostSimilarEarlierNeighbor, recordedYear, totalCopies } from '@/lib/graphModels';
 import { fetchModelSource } from '@/lib/comparison';
 import { generateDiffHtml } from './generateDiffHtml';
 import { useEffect, useRef, useState, useMemo, useCallback, useDeferredValue } from 'react';
@@ -1099,9 +1099,10 @@ export default function Visualizer() {
     ? getOmnimodelPath(contextMenu.node, availableOmnimodelKeys)
     : null;
 
+  const incidentLinks = useMemo(() => incidentLinkLookup(networkData?.links ?? []), [networkData]);
   const findEarlierNeighbor = useCallback((node: Node) =>
-    mostSimilarEarlierNeighbor(node, networkData?.links ?? [], nodeById, visibleNodeIds, deferredSimilarityScore),
-  [networkData, nodeById, visibleNodeIds, deferredSimilarityScore]);
+    mostSimilarEarlierNeighbor(node, incidentLinks(node.id), nodeById, visibleNodeIds, deferredSimilarityScore),
+  [incidentLinks, nodeById, visibleNodeIds, deferredSimilarityScore]);
 
   const compareSingleNode = contextMenu !== null && !selectionBuckets.all.some((node) => node.id !== contextMenu.node.id);
   const contextEarlierNeighbor = compareSingleNode ? findEarlierNeighbor(contextMenu.node) : undefined;
