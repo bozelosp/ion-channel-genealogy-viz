@@ -1,0 +1,41 @@
+{
+  "differing_lines": [
+    14
+  ],
+  "sources": [
+    {
+      "accession": "32992",
+      "source": "https://github.com/ModelDBRepository/32992/blob/307c1b6764081e64215f72f4095e11598ab51ec5/na3n.mod",
+      "sha256": "7252a2de075663c536d99e7b9083857e7895021363d1edaa17c9bc8fcee6ebfc",
+      "report_sha256": "cba62c62b9dae164eadd54ba4798029674d03a3f4ee7a1a98f99d04f7cc87c97",
+      "parameters_mV": {
+        "sh": 8.0,
+        "thinf": -50.0,
+        "qinf": 4.0
+      },
+      "points": 56,
+      "max_absolute_discrepancy": 1.6687981454488465e-06,
+      "at_minus_46_mV": {
+        "calculated": 0.7310585786300049,
+        "stored": 0.73106
+      }
+    },
+    {
+      "accession": "55035",
+      "source": "https://github.com/ModelDBRepository/55035/blob/fb574438999c8a05157716dcdf876131921dc7f0/na3n.mod",
+      "sha256": "d08a53e184edbbf2fe6424c8b7d5372ae1920891351c570b38a10ec0005bb3ae",
+      "report_sha256": "5184a2f8f05b7500a9c075273705a596d3db16637ff22b83b87cd156966478fb",
+      "parameters_mV": {
+        "sh": 0.0,
+        "thinf": -50.0,
+        "qinf": 4.0
+      },
+      "points": 56,
+      "max_absolute_discrepancy": 1.0779778824576702e-06,
+      "at_minus_46_mV": {
+        "calculated": 0.2689414213699951,
+        "stored": 0.268942
+      }
+    }
+  ]
+}

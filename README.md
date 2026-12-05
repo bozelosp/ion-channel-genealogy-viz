@@ -16,6 +16,10 @@ In the tabulated baseline curves for these two entries, the rising `n` gate reac
 
 Panos Bozelos co-developed the explorer and applied source-code similarity analysis to ion-channel models in his doctoral research. The underlying model collections are credited to ModelDB and the Ion Channel Genealogy project.
 
+## Does a one-line change matter?
+
+Two sodium-channel source files are 99.93% similar. A single voltage-offset change reduced peak current by 63% in one simulated clamp and increased it by 79% after a brief conditioning pulse. [Compare the source files, gate curves and current measurements](docs/channel-comparisons/README.md)
+
 ## How it works
 
 The production site is fully static: the application exports to plain files
