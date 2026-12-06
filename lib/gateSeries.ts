@@ -95,5 +95,6 @@ export function steadyStateCrossings(model: GateTables) {
       if (result) rows.push({ gate, key: curve.key, condition: curve.label, ...result });
     }
   }
-  return { rows, total: Object.keys(steady).length };
+  const total = Object.values(steady).filter((values) => Array.isArray(values) && values.some(Number.isFinite)).length;
+  return { rows, total };
 }

@@ -87,6 +87,7 @@ export function OmnimodelGeneratedReport({ report, imageUrls = [] }: OmnimodelGe
   const { rows, total } = steadyStateCrossings({
     STATES: summary.states, RATE_VALS_SS: tables.RATE_VALS_SS, RATE_VALS_V: tables.RATE_VALS_V,
   });
+  const recordedCurves = `${total} recorded ${total === 1 ? "curve" : "curves"}`;
 
   return (
     <div className="space-y-8">
@@ -147,8 +148,13 @@ export function OmnimodelGeneratedReport({ report, imageUrls = [] }: OmnimodelGe
         )}
         <p className="text-sm text-slate-600 dark:text-slate-400">
           {total === 0 ? "This report has no recorded steady-state curves." : (
-            <>{rows.length} of {total} recorded curves have a unique crossing. Estimates use linear interpolation
-              within complete, monotonic model curves sampled on both sides of 0.5, with gate values from 0 to 1.</>
+            <>
+              {rows.length > 0
+                ? `Crossing voltages were estimated for ${rows.length} of ${recordedCurves}.`
+                : `No crossing voltage could be estimated from the ${recordedCurves}.`}{' '}
+              Estimates use linear interpolation within complete, monotonic model curves sampled on both sides
+              of 0.5, with gate values from 0 to 1.
+            </>
           )}
         </p>
       </section>

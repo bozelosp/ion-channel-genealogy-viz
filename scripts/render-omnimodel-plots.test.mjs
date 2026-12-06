@@ -63,8 +63,18 @@ test('half crossings exclude incomplete, unbracketed and ambiguous series', () =
     [[-10, 0, 5, 10], [0, 0.5, 0.5, 1]], [[-10, 0, 5, 10], [0, 0.4, 0.3, 1]],
     [[-10, 10], [-0.1, 1]], [[-10, 10], [0, 1.1]], [[-10, 10], [0, NaN]],
   ]) assert.equal(halfCrossing(x, y), null);
-  const model = { STATES: ['a_b'], RATE_VALS_V: { a_b: [-60, 0], other: [0] },
-    RATE_VALS_SS: { 'a_b_37': [1, 0], other: [0, 1], no_data: [] }, RATE_VALS_TAU: { a_b: [1, 0] } };
+});
+
+test('recorded curve counts include sampled series even when a crossing cannot be estimated', () => {
+  const placeholders = { no_data: [], missing: [null, null] };
+  assert.deepEqual(steadyStateCrossings({ RATE_VALS_SS: placeholders }), { rows: [], total: 0 });
+
+  const model = {
+    STATES: ['a_b'],
+    RATE_VALS_V: { a_b: [-60, 0], other: [0] },
+    RATE_VALS_SS: { a_b_37: [1, 0], other: [0, 1], partial: [0, null], ...placeholders },
+    RATE_VALS_TAU: { a_b: [1, 0] },
+  };
   const { rows, total } = steadyStateCrossings(model);
   assert.equal(total, 3);
   assert.deepEqual(rows, [{ gate: 'a_b', key: 'a_b_37', condition: '37°C', voltage: -30, direction: 'Decreasing' }]);
